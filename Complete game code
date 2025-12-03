@@ -1,0 +1,297 @@
+// Complete game code:
+
+// breakout.cpp
+// Build (Linux / MinGW example):
+// g++ breakout.cpp -o breakout -lraylib -lGL -lm -lpthread -ldl -lrt -lX11
+
+#include "raylib.h"
+#include <vector>
+#include <string>
+#include <cmath>
+#include <sstream>
+
+static const int SCREEN_W = 800;
+static const int SCREEN_H = 600;
+
+struct Brick {
+    Rectangle rect;
+    bool alive;
+    Color color;
+    int points;
+};
+
+struct Ball {
+    Vector2 pos;
+    Vector2 vel;
+    float radius;
+    bool stuck;
+    bool active;
+};
+
+struct Paddle {
+    Rectangle rect;
+    float speed;
+};
+
+int rows = 5;
+int cols = 11;
+float brickPadding = 4.0f;
+
+Color brickPalette[] = {
+    RAYWHITE, RED, ORANGE, YELLOW, GREEN, BLUE, PURPLE
+};
+
+void ResetBallToPaddle(Ball& ball, const Paddle& paddle) {
+    ball.pos.x = paddle.rect.x + paddle.rect.width * 0.5f;
+    ball.pos.y = paddle.rect.y - ball.radius - 1.0f;
+    ball.vel = { 0,0 };
+    ball.stuck = true;
+    ball.active = true;
+}
+
+void InitBricks(std::vector<Brick>& bricks, int level) {
+    bricks.clear();
+    const float margin = 40.0f;
+    float availableW = SCREEN_W - margin * 2.0f;
+    float brickW = (availableW - (cols - 1) * brickPadding) / cols;
+    float brickH = 18.0f;
+
+    float startX = margin;
+    float startY = 60.0f;
+
+    int paletteCount = sizeof(brickPalette) / sizeof(Color);
+
+    for (int r = 0; r < rows; r++) {
+        for (int c = 0; c < cols; c++) {
+            Brick b;
+            b.rect = { startX + c * (brickW + brickPadding),
+                       startY + r * (brickH + brickPadding),
+                       brickW, brickH };
+
+            b.alive = true;
+            b.color = brickPalette[(r + level) % paletteCount];
+            b.points = (rows - r) * 10;
+            bricks.push_back(b);
+        }
+    }
+}
+
+void ServeBall(Ball& ball, float angleDeg, float speed) {
+    float rad = angleDeg * (PI / 180.0f);
+    ball.vel.x = cosf(rad) * speed;
+    ball.vel.y = -sinf(rad) * speed;
+    ball.stuck = false;
+    ball.active = true;
+}
+
+void UpdateBall(Ball& ball, Paddle& paddle, std::vector<Brick>& bricks, int& score, float dt, float baseBallSpeed) {
+    if (!ball.active || ball.stuck) return;
+
+    ball.pos.x += ball.vel.x * dt;
+    ball.pos.y += ball.vel.y * dt;
+
+    // Walls
+    if (ball.pos.x - ball.radius <= 0) {
+        ball.pos.x = ball.radius;
+        ball.vel.x *= -1;
+    }
+    if (ball.pos.x + ball.radius >= SCREEN_W) {
+        ball.pos.x = SCREEN_W - ball.radius;
+        ball.vel.x *= -1;
+    }
+    if (ball.pos.y - ball.radius <= 0) {
+        ball.pos.y = ball.radius;
+        ball.vel.y *= -1;
+    }
+
+    // Paddle
+    if (CheckCollisionCircleRec(ball.pos, ball.radius, paddle.rect) && ball.vel.y > 0) {
+        float relative = (ball.pos.x - (paddle.rect.x + paddle.rect.width * 0.5f)) /
+            (paddle.rect.width * 0.5f);
+
+        if (relative < -1) relative = -1;
+        if (relative > 1) relative = 1;
+
+        float maxBounce = 75.0f;
+        float bounceAngle = relative * maxBounce;
+
+        float speed = sqrtf(ball.vel.x * ball.vel.x + ball.vel.y * ball.vel.y);
+        if (speed < 1.0f) speed = baseBallSpeed;
+
+        float rad = (90.0f - bounceAngle) * (PI / 180.0f);
+        ball.vel.x = cosf(rad) * speed;
+        ball.vel.y = -sinf(rad) * speed;
+
+        ball.pos.y = paddle.rect.y - ball.radius - 1;
+    }
+
+    // Bricks
+    for (auto& b : bricks) {
+        if (!b.alive) continue;
+
+        if (CheckCollisionCircleRec(ball.pos, ball.radius, b.rect)) {
+            float overlapLeft = (ball.pos.x + ball.radius) - b.rect.x;
+            float overlapRight = (b.rect.x + b.rect.width) - (ball.pos.x - ball.radius);
+            float overlapTop = (ball.pos.y + ball.radius) - b.rect.y;
+            float overlapBottom = (b.rect.y + b.rect.height) - (ball.pos.y - ball.radius);
+
+            bool fromLeft = overlapLeft < overlapRight;
+            bool fromTop = overlapTop < overlapBottom;
+
+            if ((fromLeft ? overlapLeft : overlapRight) <
+                (fromTop ? overlapTop : overlapBottom))
+                ball.vel.x *= -1;
+            else
+                ball.vel.y *= -1;
+
+            b.alive = false;
+            score += b.points;
+
+            // speed up slightly
+            float speed = sqrtf(ball.vel.x * ball.vel.x + ball.vel.y * ball.vel.y) * 1.01f;
+            float ang = atan2f(-ball.vel.y, ball.vel.x);
+            ball.vel.x = cosf(ang) * speed;
+            ball.vel.y = -sinf(ang) * speed;
+
+            break;
+        }
+    }
+}
+
+int main() {
+    InitWindow(SCREEN_W, SCREEN_H, "Breakout - Raylib + C++");
+    InitAudioDevice();
+    SetTargetFPS(60);
+
+    bool soundAvailable = IsAudioDeviceReady();
+
+    Paddle paddle;
+    paddle.rect = { SCREEN_W / 2.0f - 60.0f, SCREEN_H - 50.0f, 120, 16 };
+    paddle.speed = 700;
+
+    Ball ball;
+    ball.radius = 8;
+    ball.stuck = true;
+    ball.active = true;
+
+    Ball ball2 = ball;
+
+    std::vector<Brick> bricks;
+    int level = 0, score = 0, lives = 3;
+    bool paused = false, gameOver = false, victory = false;
+
+    InitBricks(bricks, level);
+    ResetBallToPaddle(ball, paddle);
+    ResetBallToPaddle(ball2, paddle);
+
+    float baseBallSpeed = 330.0f;
+
+    while (!WindowShouldClose()) {
+        float dt = GetFrameTime();
+
+        // Controls
+        if (IsKeyPressed(KEY_P)) paused = !paused;
+        if (IsKeyPressed(KEY_R)) {
+            level = 0; score = 0; lives = 3;
+            gameOver = victory = false;
+            rows = 5; cols = 11;
+            baseBallSpeed = 330;
+            InitBricks(bricks, level);
+            ResetBallToPaddle(ball, paddle);
+            ResetBallToPaddle(ball2, paddle);
+        }
+
+        if (!paused && !gameOver && !victory) {
+
+            // Paddle movement
+            Vector2 m = GetMousePosition();
+            if (m.x >= 0 && m.x <= SCREEN_W)
+                paddle.rect.x = m.x - paddle.rect.width * 0.5f;
+
+            if (paddle.rect.x < 0) paddle.rect.x = 0;
+            if (paddle.rect.x + paddle.rect.width > SCREEN_W)
+                paddle.rect.x = SCREEN_W - paddle.rect.width;
+
+            bool bothStuck = (ball.stuck && ball2.stuck);
+
+            if (bothStuck) {
+                ResetBallToPaddle(ball, paddle);
+                ResetBallToPaddle(ball2, paddle);
+
+                if (IsKeyPressed(KEY_SPACE) || IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+                    float a1 = 90 + (GetRandomValue(-15, 15));
+                    float a2 = 90 + (GetRandomValue(-15, 15)) + 10;
+
+                    ServeBall(ball, a1, baseBallSpeed + level * 30);
+                    ServeBall(ball2, a2, baseBallSpeed + level * 30);
+                }
+            }
+            else {
+                if (ball.active) UpdateBall(ball, paddle, bricks, score, dt, baseBallSpeed);
+                if (ball2.active) UpdateBall(ball2, paddle, bricks, score, dt, baseBallSpeed);
+
+                if (ball.active && ball.pos.y - ball.radius > SCREEN_H)
+                    ball.active = false;
+
+                if (ball2.active && ball2.pos.y - ball2.radius > SCREEN_H)
+                    ball2.active = false;
+
+                if (!ball.active && !ball2.active) {
+                    lives--;
+                    if (lives <= 0) gameOver = true;
+                    else {
+                        ResetBallToPaddle(ball, paddle);
+                        ResetBallToPaddle(ball2, paddle);
+                    }
+                }
+            }
+
+            bool anyAlive = false;
+            for (auto& b : bricks)
+                if (b.alive) anyAlive = true;
+
+            if (!anyAlive) {
+                level++;
+                InitBricks(bricks, level);
+                ResetBallToPaddle(ball, paddle);
+                ResetBallToPaddle(ball2, paddle);
+                baseBallSpeed += 25;
+                if (level >= 10) victory = true;
+            }
+        }
+
+        // Draw
+        BeginDrawing();
+        ClearBackground(BLACK);
+
+        for (auto& b : bricks)
+            if (b.alive)
+                DrawRectangleRec(b.rect, b.color);
+
+        // Paddle: LIGHT BLUE
+        DrawRectangleRec(paddle.rect, SKYBLUE);
+        DrawRectangleLinesEx(paddle.rect, 2, BLUE);
+
+        if (ball.active || ball.stuck) DrawCircleV(ball.pos, ball.radius, WHITE);
+        if (ball2.active || ball2.stuck) DrawCircleV(ball2.pos, ball2.radius, WHITE);
+
+        std::stringstream ss;
+        ss << "SCORE: " << score << "   LIVES: " << lives << "   LEVEL: " << (level + 1);
+        DrawText(ss.str().c_str(), 12, 12, 20, RAYWHITE);
+
+        // Attribution block (top-right corner)
+        DrawText("Breakout (1976) Raylib Recreation", SCREEN_W - 320, 10, 14, GRAY);
+        DrawText("Made with C++", SCREEN_W - 320, 28, 14, GRAY);
+        DrawText("\xC2\xA9 Atari 1976", SCREEN_W - 320, 46, 14, GRAY);  // copyright symbol
+
+        if (paused) DrawText("PAUSED", SCREEN_W / 2 - 60, SCREEN_H / 2, 24, YELLOW);
+        if (gameOver) DrawText("GAME OVER - Press R", SCREEN_W / 2 - 200, SCREEN_H / 2, 24, RED);
+        if (victory) DrawText("YOU WIN! Press R", SCREEN_W / 2 - 160, SCREEN_H / 2, 24, GREEN);
+
+        EndDrawing();
+    }
+
+    CloseAudioDevice();
+    CloseWindow();
+    return 0;
+}
